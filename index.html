@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cookie Cutter</title>
+<meta name="description" content="Turn a drawing or a picture into a 3D-printable cookie cutter. Free, works on your phone.">
+<meta name="theme-color" content="#3b2a22">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark" aria-hidden="true"></span>Cookie Cutter</div>
+</header>
+<nav class="steps" id="steps">
+  <button data-step="pic" class="on">1 Picture</button>
+  <button data-step="shape" disabled>2 Shape</button>
+  <button data-step="cut" disabled>3 Cutter</button>
+</nav>
+
+<main>
+  <!-- STEP 1 -->
+  <section id="s-pic" class="screen on">
+    <div class="hero">
+      <h1>Make a cookie cutter from any drawing</h1>
+      <p>Snap a photo of a drawing, or pick any picture. The app traces the outside shape and builds a cutter you can 3D print.</p>
+      <div class="bigbtns">
+        <label class="btn primary big"><input id="inCamera" type="file" accept="image/*" capture="environment" hidden>Take a photo</label>
+        <label class="btn big"><input id="inGallery" type="file" accept="image/*" hidden>Choose a picture</label>
+        <button id="btnSample" class="btn ghost">Try a sample drawing</button>
+      </div>
+    </div>
+    <ul class="tips">
+      <li><b>Drawings:</b> use a dark marker on white paper and close the outline. Shoot from straight above in even light.</li>
+      <li><b>Photos and pictures:</b> the app cuts out the main subject for you (free, on your phone). One clear subject works best.</li>
+      <li><b>Keep it simple:</b> cookie cutters like chunky shapes. Thin necks and tiny points get lost in the dough.</li>
+    </ul>
+  </section>
+
+  <!-- STEP 2 -->
+  <section id="s-shape" class="screen">
+    <div class="seg" id="kind" role="group" aria-label="Picture type">
+      <button data-kind="drawing" class="on">Drawing on paper</button>
+      <button data-kind="photo">Photo or picture</button>
+    </div>
+    <div class="stage" id="stage">
+      <canvas id="shapeCv" width="10" height="10" aria-label="Your picture with the traced outline"></canvas>
+      <div class="busy" id="shapeBusy" hidden>Working…</div>
+      <div class="hint" id="shapeHint">Tap a shape to choose it</div>
+    </div>
+    <div class="panel">
+      <h2>Outline</h2>
+      <p class="note" id="shapeNote"></p>
+      <div class="ctl">
+        <label for="smooth"><span>Smoothness</span><output id="smoothV"></output></label>
+        <input id="smooth" type="range" min="0" max="10" step="1" value="4">
+        <div class="ends"><span>Exact</span><span>Smooth</span></div>
+      </div>
+      <div class="ctl" id="gapsCtl">
+        <label for="gaps"><span>Close gaps in the line</span><output id="gapsV"></output></label>
+        <input id="gaps" type="range" min="0" max="10" step="1" value="3">
+        <small>Raise this if the outline doesn't wrap around your whole drawing.</small>
+      </div>
+      <div class="ctl" id="inkCtl">
+        <label for="ink"><span>Pick up lighter lines</span><output id="inkV"></output></label>
+        <input id="ink" type="range" min="-5" max="5" step="1" value="0">
+      </div>
+      <div class="row">
+        <button class="btn primary" id="toCut">Next: size and print</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- STEP 3 -->
+  <section id="s-cut" class="screen">
+    <div class="viewer" id="viewer">
+      <div class="busy" id="cutBusy" hidden>Building…</div>
+    </div>
+    <div class="facts" id="facts"></div>
+    <ul class="warn" id="warn"></ul>
+    <div class="panel">
+      <h2>Size</h2>
+      <div class="ctl">
+        <label for="size"><span>Longest side of the cookie</span></label>
+        <div class="grid2">
+          <input id="size" type="number" inputmode="decimal" min="0.5" step="0.25" value="3">
+          <select id="unit" aria-label="Units"><option value="in">inches</option><option value="mm">mm</option></select>
+        </div>
+        <small id="sizeNote"></small>
+      </div>
+      <details class="more">
+        <summary>Cutter shape (advanced)</summary>
+        <div class="grid2">
+          <div class="ctl"><label for="pHeight">Height (mm)</label><input id="pHeight" type="number" inputmode="decimal" step="0.5" min="6" max="40"></div>
+          <div class="ctl"><label for="pEdge">Cutting edge (mm)</label><input id="pEdge" type="number" inputmode="decimal" step="0.1" min="0.4" max="3"></div>
+          <div class="ctl"><label for="pBase">Wall at rim (mm)</label><input id="pBase" type="number" inputmode="decimal" step="0.1" min="0.4" max="4"></div>
+          <div class="ctl"><label for="pRimW">Rim width (mm)</label><input id="pRimW" type="number" inputmode="decimal" step="0.5" min="1" max="10"></div>
+          <div class="ctl"><label for="pRimT">Rim thickness (mm)</label><input id="pRimT" type="number" inputmode="decimal" step="0.1" min="0.6" max="5"></div>
+        </div>
+        <button class="btn" id="pReset">Back to defaults</button>
+        <p class="note small">The rim lies flat on the print bed and the thin cutting edge points up. The wall tapers from the rim to the edge so it stays strong.</p>
+      </details>
+      <div class="row">
+        <button class="btn primary big" id="btnSTL">Download STL</button>
+        <button class="btn big" id="btnShare" hidden>Share STL</button>
+      </div>
+      <p class="note" id="saveNote"></p>
+      <details class="more">
+        <summary>Printing tips</summary>
+        <ul class="tipsList">
+          <li>Print it rim-side down, as it comes. No supports needed.</li>
+          <li>PLA or PETG, 0.2 mm layers. Two or three walls is plenty.</li>
+          <li>Hand wash in warm (not hot) water. Plastic cutters don't like the dishwasher.</li>
+        </ul>
+      </details>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
