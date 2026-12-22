@@ -420,7 +420,7 @@ async function rebuild() {
     const o = outlineMM(tr, size);
     cookie = { w: o.w, h: o.h };
     S.built = buildCutter(o.pts, S.params, o.inner.length ? { loops: o.inner, strokeMM: o.strokeMM } : null);
-    bridgeNote = S.built.bridges ? `${S.built.bridges} bridge${S.built.bridges > 1 ? 's' : ''} on the rim side hold the inside lines steady.` : '';
+    bridgeNote = S.built.bridges ? `${S.built.bridges} bridge${S.built.bridges > 1 ? 's' : ''} on the rim side ${S.built.bridges > 1 ? 'hold' : 'holds'} the inside lines steady.` : '';
     pv.setMesh(S.built.mesh);
   } catch (e) {
     console.error(e);
