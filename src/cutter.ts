@@ -26,7 +26,7 @@ export interface CutterParams {
   bridgeWidth: number; // bridge strut width, mm (they are as thick as the rim)
 }
 
-export const DEFAULTS: CutterParams = { height: 13, edge: 0.8, base: 1.4, rimWidth: 3, rimThick: 1.8, creaseDrop: 3, creaseMin: 1, bridgeEvery: 12, bridgeWidth: 3 };
+export const DEFAULTS: CutterParams = { height: 13, edge: 0.8, base: 1.4, rimWidth: 3, rimThick: 1.8, creaseDrop: 3, creaseMin: 1, bridgeEvery: 20, bridgeWidth: 3 };
 
 export interface InnerLines {
   loops: Pt[][]; // footprints in mm, y up, same frame as the outline
@@ -117,54 +117,99 @@ export function buildCutter(outline: Pt[], p: CutterParams, lines: InnerLines | 
         if (dir && best === Infinity) return nearest(px, py);
         return [Math.sqrt(best), Q];
       };
-      const bridge = (P: Pt, Q: Pt) => {
+      // A strut on the rim side from a line to the outline. It starts beyond the line and is then cut
+      // back to the line's near face (overlapping it slightly), so it ends flush with no stub.
+      const bridge = (piece: CS, P: Pt, Q: Pt) => {
         const L = Math.hypot(Q[0] - P[0], Q[1] - P[1]) || 1e-6;
         const ux = (Q[0] - P[0]) / L, uy = (Q[1] - P[1]) / L;
-        const a: Pt = [P[0] - ux * 1, P[1] - uy * 1], b: Pt = [Q[0] + ux * (p.base + 0.5), Q[1] + uy * (p.base + 0.5)];
+        const into = Math.min(p.base + 0.5, p.rimWidth - 0.3);
+        const a: Pt = [P[0] - ux * 8, P[1] - uy * 8], b: Pt = [Q[0] + ux * into, Q[1] + uy * into];
         const hw = p.bridgeWidth / 2, nx = -uy * hw, ny = ux * hw;
         const bar = t(new CrossSection([[[a[0] + nx, a[1] + ny], [a[0] - nx, a[1] - ny], [b[0] - nx, b[1] - ny], [b[0] + nx, b[1] + ny]]]));
-        parts.push(t(bar.extrude(p.rimThick)));
+        const cut = t(bar.subtract(t(piece.offset(-0.2, 'Round', 2, 24))));
+        // keep the part that reaches the outline
+        let keepPart: CS | null = null, bestD = Infinity;
+        for (const part of cut.decompose()) {
+          t(part);
+          for (const poly of part.toPolygons())
+            for (const [x, y] of poly) {
+              const d = Math.hypot(x - b[0], y - b[1]);
+              if (d < bestD) (bestD = d), (keepPart = part);
+            }
+        }
+        if (!keepPart) return;
+        parts.push(t(keepPart.extrude(p.rimThick)));
         bridges++;
       };
       const touch = p.base + 0.3; // within the cutting wall
       for (const c of pieces) {
         creases++;
-        parts.push(t(t(c.extrude(topZ - z0)).translate([0, 0, z0])));
-        // Bridges: struts on the rim side (away from the dough) from the line to the outline.
-        // Sample the piece's edge every ~2 mm; the parts touching the outline already count as held.
-        const samples: { P: Pt; d: number; Q: Pt; dir: Pt }[] = [];
-        for (const poly of c.toPolygons())
-          for (let i = 0; i < poly.length; i++) {
-            const [ax, ay] = poly[i], [bx, by] = poly[(i + 1) % poly.length];
-            const len = Math.hypot(bx - ax, by - ay);
-            const k = Math.max(1, Math.ceil(len / 2));
-            const dir: Pt = [(bx - ax) / (len || 1), (by - ay) / (len || 1)];
-            for (let j = 0; j < k; j++) {
-              const P: Pt = [ax + ((bx - ax) * j) / k, ay + ((by - ay) * j) / k];
-              const [d, Q] = nearest(P[0], P[1]);
-              samples.push({ P, d, Q, dir });
-            }
+        // inside walls stand on the build plate, so the bridges join them along their whole base
+        parts.push(t(c.extrude(topZ)));
+        // Sample the piece's edge every 1 mm, with the edge direction at each sample.
+        const samples: { P: Pt; d: number; Q: Pt; dir: Pt; tip: boolean }[] = [];
+        for (const poly of c.toPolygons()) {
+          const n = poly.length;
+          const cum = [0];
+          for (let i = 0; i < n; i++) cum.push(cum[i] + Math.hypot(poly[(i + 1) % n][0] - poly[i][0], poly[(i + 1) % n][1] - poly[i][1]));
+          const per = cum[n];
+          if (per < 1) continue;
+          const m = Math.max(4, Math.round(per));
+          const pts: Pt[] = [];
+          let j = 0;
+          for (let k = 0; k < m; k++) {
+            const tt = (k / m) * per;
+            while (j < n - 1 && cum[j + 1] < tt) j++;
+            const f = (tt - cum[j]) / Math.max(1e-9, cum[j + 1] - cum[j]);
+            const A = poly[j], B = poly[(j + 1) % n];
+            pts.push([A[0] + (B[0] - A[0]) * f, A[1] + (B[1] - A[1]) * f]);
           }
+          const dirAt = (k: number): Pt => {
+            const A = pts[(((k - 1) % m) + m) % m], B = pts[(((k + 1) % m) + m) % m];
+            const l = Math.hypot(B[0] - A[0], B[1] - A[1]) || 1;
+            return [(B[0] - A[0]) / l, (B[1] - A[1]) / l];
+          };
+          const span = Math.min(3, Math.floor(m / 4));
+          for (let k = 0; k < m; k++) {
+            const P = pts[k];
+            const [d, Q] = nearest(P[0], P[1]);
+            // the rounded end of a line: the edge doubles back within a few mm
+            const d1 = dirAt(k - span), d2 = dirAt(k + span);
+            const tip = span > 0 && d1[0] * d2[0] + d1[1] * d2[1] < -0.6;
+            samples.push({ P, d, Q, dir: dirAt(k), tip });
+          }
+        }
         if (!samples.length) continue;
         const held = new Float64Array(samples.length).fill(Infinity);
         const hold = (P: Pt) => {
           for (let i = 0; i < samples.length; i++) held[i] = Math.min(held[i], Math.hypot(samples[i].P[0] - P[0], samples[i].P[1] - P[1]));
         };
         for (const sm of samples) if (sm.d <= touch) hold(sm.P);
+        const add = (k: number, aimAcross: boolean) => {
+          const sm = samples[k];
+          bridge(c, sm.P, aimAcross ? nearest(sm.P[0], sm.P[1], sm.dir)[1] : sm.Q);
+          hold(sm.P);
+        };
         // a loose piece: first bridge from its point closest to the outline
         if (held.every((v) => v === Infinity)) {
           let k = 0;
           for (let i = 1; i < samples.length; i++) if (samples[i].d < samples[k].d) k = i;
-          bridge(samples[k].P, samples[k].Q);
-          hold(samples[k].P);
+          add(k, false);
         }
-        // then keep bridging the point furthest from any support until everything is close enough
+        // one near each free end of a line
+        const tipReach = Math.min(6, p.bridgeEvery / 2);
+        for (let n = 0; n < 40; n++) {
+          let k = -1;
+          for (let i = 0; i < samples.length; i++) if (samples[i].tip && held[i] > tipReach && (k < 0 || held[i] > held[k])) k = i;
+          if (k < 0) break;
+          add(k, false);
+        }
+        // then the point furthest from any support, until nothing is further than bridgeEvery
         for (let n = 0; n < 40; n++) {
           let k = 0;
           for (let i = 1; i < samples.length; i++) if (held[i] > held[k]) k = i;
           if (held[k] <= p.bridgeEvery) break;
-          bridge(samples[k].P, nearest(samples[k].P[0], samples[k].P[1], samples[k].dir)[1]);
-          hold(samples[k].P);
+          add(k, true);
         }
       }
     }
