@@ -85,9 +85,15 @@
   <section id="s-cut" class="screen">
     <div class="viewer" id="viewer">
       <div class="busy" id="cutBusy" hidden>Building…</div>
+      <div class="views">
+        <button data-view="iso">3D</button>
+        <button data-view="back">Rim side</button>
+        <button data-view="front">Edge side</button>
+      </div>
     </div>
     <div class="facts" id="facts"></div>
     <ul class="warn" id="warn"></ul>
+    <p class="note" id="bridgeNote" style="margin:8px 16px 0"></p>
     <div class="panel">
       <h2>Size</h2>
       <div class="ctl">
@@ -108,9 +114,11 @@
           <div class="ctl"><label for="pRimT">Rim thickness (mm)</label><input id="pRimT" type="number" inputmode="decimal" step="0.1" min="0.6" max="5"></div>
           <div class="ctl"><label for="pDrop">Inside lines: below edge (mm)</label><input id="pDrop" type="number" inputmode="decimal" step="0.5" min="1" max="8"></div>
           <div class="ctl"><label for="pCMin">Inside lines: min width (mm)</label><input id="pCMin" type="number" inputmode="decimal" step="0.1" min="0.6" max="2.5"></div>
+          <div class="ctl"><label for="pBEvery">Bridges: max gap (mm)</label><input id="pBEvery" type="number" inputmode="decimal" step="1" min="8" max="80"></div>
+          <div class="ctl"><label for="pBWidth">Bridges: width (mm)</label><input id="pBWidth" type="number" inputmode="decimal" step="0.5" min="1.5" max="6"></div>
         </div>
         <button class="btn" id="pReset">Back to defaults</button>
-        <p class="note small">The rim lies flat on the print bed and the thin cutting edge points up. The wall tapers from the rim to the edge so it stays strong. Inside-line walls stop short of the edge so they mark the dough without cutting it.</p>
+        <p class="note small">The rim lies flat on the print bed and the thin cutting edge points up. The wall tapers from the rim to the edge so it stays strong. Inside-line walls stop short of the edge so they mark the dough without cutting it. Bridges (as thick as the rim) tie the inside lines to the outline on the rim side, so they don't touch the dough; no part of a line is further than the max gap from a bridge or the outline.</p>
       </details>
       <div class="row">
         <button class="btn primary big" id="btnSTL">Download STL</button>

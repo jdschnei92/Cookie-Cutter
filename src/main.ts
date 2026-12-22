@@ -305,6 +305,10 @@ async function getPreview() {
   if (!preview) {
     const { Preview } = await import('./preview');
     preview = new Preview($('viewer'));
+    const pv = preview;
+    document.querySelectorAll<HTMLButtonElement>('.views button').forEach((b) =>
+      b.addEventListener('click', () => (b.dataset.view === 'iso' ? pv.fit() : pv.view(b.dataset.view as 'front' | 'back'))),
+    );
   }
   return preview;
 }
@@ -350,6 +354,8 @@ const PARAM_IDS: [string, keyof CutterParams][] = [
   ['pRimT', 'rimThick'],
   ['pDrop', 'creaseDrop'],
   ['pCMin', 'creaseMin'],
+  ['pBEvery', 'bridgeEvery'],
+  ['pBWidth', 'bridgeWidth'],
 ];
 function syncParams() {
   for (const [id, k] of PARAM_IDS) $<HTMLInputElement>(id).value = String(S.params[k]);
@@ -389,6 +395,7 @@ function outlineMM(tr: Trace, size: number): { pts: Pt[]; w: number; h: number; 
 }
 
 let cookie = { w: 0, h: 0 };
+let bridgeNote = '';
 let buildRun = 0;
 async function rebuild() {
   const tr = S.trace;
@@ -409,10 +416,11 @@ async function rebuild() {
     const [pv] = await Promise.all([getPreview(), initGeom()]);
     await new Promise((r) => setTimeout(r, 10));
     if (run !== buildRun) return;
+    bridgeNote = '';
     const o = outlineMM(tr, size);
     cookie = { w: o.w, h: o.h };
     S.built = buildCutter(o.pts, S.params, o.inner.length ? { loops: o.inner, strokeMM: o.strokeMM } : null);
-    if (S.built.bridges) warn.push(`${S.built.bridges} inside piece${S.built.bridges > 1 ? 's' : ''} didn't touch the outline, so ${S.built.bridges > 1 ? 'they get bars' : 'it gets a bar'} along the rim side to hold ${S.built.bridges > 1 ? 'them' : 'it'} in place.`);
+    bridgeNote = S.built.bridges ? `${S.built.bridges} bridge${S.built.bridges > 1 ? 's' : ''} on the rim side hold the inside lines steady.` : '';
     pv.setMesh(S.built.mesh);
   } catch (e) {
     console.error(e);
@@ -455,6 +463,7 @@ function showFacts() {
     cell(`${b.size[2].toFixed(1)} mm`, 'Height'),
     cell(b.size[0] <= BED && b.size[1] <= BED ? 'Yes' : 'No', 'Fits A1 Mini'),
   );
+  $('bridgeNote').textContent = bridgeNote;
   $('sizeNote').textContent = `Other side: ${both(cookie.w >= cookie.h ? cookie.h : cookie.w)}. Largest that fits the A1 Mini: ${both(maxCookie())}.`;
 }
 

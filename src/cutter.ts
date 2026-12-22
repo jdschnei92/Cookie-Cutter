@@ -22,9 +22,11 @@ export interface CutterParams {
   rimThick: number; // rim thickness, mm
   creaseDrop: number; // inside-line walls stop this far below the cutting edge, mm
   creaseMin: number; // thinnest inside-line wall, mm
+  bridgeEvery: number; // no part of an inside line is further than this from a bridge or the outline, mm
+  bridgeWidth: number; // bridge strut width, mm (they are as thick as the rim)
 }
 
-export const DEFAULTS: CutterParams = { height: 13, edge: 0.8, base: 1.4, rimWidth: 3, rimThick: 1.8, creaseDrop: 3, creaseMin: 1 };
+export const DEFAULTS: CutterParams = { height: 13, edge: 0.8, base: 1.4, rimWidth: 3, rimThick: 1.8, creaseDrop: 3, creaseMin: 1, bridgeEvery: 12, bridgeWidth: 3 };
 
 export interface InnerLines {
   loops: Pt[][]; // footprints in mm, y up, same frame as the outline
@@ -99,30 +101,71 @@ export function buildCutter(outline: Pt[], p: CutterParams, lines: InnerLines | 
       foot = t(foot.intersect(t(inner.offset(0.3, 'Round', 2, 24))));
       const pieces = foot.decompose().filter((c) => (t(c), c.area() > 0.3));
       const topZ = p.height - p.creaseDrop;
-      const core = t(inner.offset(-0.25, 'Round', 2, 24));
-      for (const c of pieces) {
-        creases++;
-        parts.push(t(t(c.extrude(topZ - z0)).translate([0, 0, z0])));
-        // a piece that doesn't reach the cutting wall gets a bar along the bed to the rim
-        if (t(c.subtract(core)).area() > 0.05) continue;
-        let best = Infinity, P: Pt = [0, 0], Q: Pt = [0, 0];
-        for (const poly of c.toPolygons())
-          for (const [px, py] of poly)
-            for (let i = 0; i < loop.length; i++) {
-              const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];
-              const dx = bx - ax, dy = by - ay;
-              const u = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1e-9)));
-              const qx = ax + u * dx, qy = ay + u * dy;
-              const d = (px - qx) ** 2 + (py - qy) ** 2;
-              if (d < best) (best = d), (P = [px, py]), (Q = [qx, qy]);
-            }
-        const L = Math.sqrt(best) || 1e-6;
+      // closest point on the cookie outline
+      // (with a direction, only targets at least ~45 degrees off it: a strut running along the line adds nothing)
+      const nearest = (px: number, py: number, dir?: Pt): [number, Pt] => {
+        let best = Infinity, Q: Pt = [px, py];
+        for (let i = 0; i < loop.length; i++) {
+          const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];
+          const dx = bx - ax, dy = by - ay;
+          const u = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1e-9)));
+          const qx = ax + u * dx, qy = ay + u * dy;
+          const d = (px - qx) ** 2 + (py - qy) ** 2;
+          if (dir && d > 1e-6 && Math.abs(((qx - px) * dir[0] + (qy - py) * dir[1]) / Math.sqrt(d)) > 0.7) continue;
+          if (d < best) (best = d), (Q = [qx, qy]);
+        }
+        if (dir && best === Infinity) return nearest(px, py);
+        return [Math.sqrt(best), Q];
+      };
+      const bridge = (P: Pt, Q: Pt) => {
+        const L = Math.hypot(Q[0] - P[0], Q[1] - P[1]) || 1e-6;
         const ux = (Q[0] - P[0]) / L, uy = (Q[1] - P[1]) / L;
         const a: Pt = [P[0] - ux * 1, P[1] - uy * 1], b: Pt = [Q[0] + ux * (p.base + 0.5), Q[1] + uy * (p.base + 0.5)];
-        const hw = 1.25, nx = -uy * hw, ny = ux * hw;
+        const hw = p.bridgeWidth / 2, nx = -uy * hw, ny = ux * hw;
         const bar = t(new CrossSection([[[a[0] + nx, a[1] + ny], [a[0] - nx, a[1] - ny], [b[0] - nx, b[1] - ny], [b[0] + nx, b[1] + ny]]]));
         parts.push(t(bar.extrude(p.rimThick)));
         bridges++;
+      };
+      const touch = p.base + 0.3; // within the cutting wall
+      for (const c of pieces) {
+        creases++;
+        parts.push(t(t(c.extrude(topZ - z0)).translate([0, 0, z0])));
+        // Bridges: struts on the rim side (away from the dough) from the line to the outline.
+        // Sample the piece's edge every ~2 mm; the parts touching the outline already count as held.
+        const samples: { P: Pt; d: number; Q: Pt; dir: Pt }[] = [];
+        for (const poly of c.toPolygons())
+          for (let i = 0; i < poly.length; i++) {
+            const [ax, ay] = poly[i], [bx, by] = poly[(i + 1) % poly.length];
+            const len = Math.hypot(bx - ax, by - ay);
+            const k = Math.max(1, Math.ceil(len / 2));
+            const dir: Pt = [(bx - ax) / (len || 1), (by - ay) / (len || 1)];
+            for (let j = 0; j < k; j++) {
+              const P: Pt = [ax + ((bx - ax) * j) / k, ay + ((by - ay) * j) / k];
+              const [d, Q] = nearest(P[0], P[1]);
+              samples.push({ P, d, Q, dir });
+            }
+          }
+        if (!samples.length) continue;
+        const held = new Float64Array(samples.length).fill(Infinity);
+        const hold = (P: Pt) => {
+          for (let i = 0; i < samples.length; i++) held[i] = Math.min(held[i], Math.hypot(samples[i].P[0] - P[0], samples[i].P[1] - P[1]));
+        };
+        for (const sm of samples) if (sm.d <= touch) hold(sm.P);
+        // a loose piece: first bridge from its point closest to the outline
+        if (held.every((v) => v === Infinity)) {
+          let k = 0;
+          for (let i = 1; i < samples.length; i++) if (samples[i].d < samples[k].d) k = i;
+          bridge(samples[k].P, samples[k].Q);
+          hold(samples[k].P);
+        }
+        // then keep bridging the point furthest from any support until everything is close enough
+        for (let n = 0; n < 40; n++) {
+          let k = 0;
+          for (let i = 1; i < samples.length; i++) if (held[i] > held[k]) k = i;
+          if (held[k] <= p.bridgeEvery) break;
+          bridge(samples[k].P, nearest(samples[k].P[0], samples[k].P[1], samples[k].dir)[1]);
+          hold(samples[k].P);
+        }
       }
     }
     const solid: M = t(Manifold.union(parts));

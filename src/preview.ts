@@ -96,8 +96,8 @@ export class Preview {
 
   view(which: 'front' | 'back' | 'side') {
     const d = this.camera.position.distanceTo(this.controls.target);
-    if (which === 'front') this.camera.position.set(0, -d * 0.35, d * 0.94);
-    if (which === 'back') this.camera.position.set(0, -d * 0.35, -d * 0.94);
+    if (which === 'front') this.camera.position.set(0, -d * 0.02, d);
+    if (which === 'back') this.camera.position.set(0, -d * 0.02, -d);
     if (which === 'side') this.camera.position.set(d * 0.8, -d * 0.6, d * 0.05);
     this.controls.update();
     this.needs = true;
