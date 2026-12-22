@@ -98,6 +98,10 @@ export function buildCutter(outline: Pt[], p: CutterParams, lines: InnerLines | 
       const delta = (target - lines.strokeMM) / 2;
       if (Math.abs(delta) > 0.02) foot = t(foot.offset(delta, 'Round', 2, 24));
       // keep inside the cookie, overlapping the cutting wall a little so joins fuse
+      // a line that stops just short of the outline (a hairline gap would print as a loose piece)
+      // is joined to it: within 1 mm of the wall the line is fattened into the wall
+      const band = t(t(inner.offset(0.3, 'Round', 2, 24)).subtract(t(inner.offset(-1, 'Round', 2, 24))));
+      foot = t(foot.add(t(t(foot.offset(0.8, 'Round', 2, 24)).intersect(band))));
       foot = t(foot.intersect(t(inner.offset(0.3, 'Round', 2, 24))));
       const pieces = foot.decompose().filter((c) => (t(c), c.area() > 0.3));
       const topZ = p.height - p.creaseDrop;
@@ -142,7 +146,16 @@ export function buildCutter(outline: Pt[], p: CutterParams, lines: InnerLines | 
         parts.push(t(keepPart.extrude(p.rimThick)));
         bridges++;
       };
-      const touch = p.base + 0.3; // within the cutting wall
+      // a sample is held by the cutting wall only if it really is in it: on or past the wall's inside face
+      const inside = (x: number, y: number) => {
+        let c = false;
+        for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
+          const [xi, yi] = loop[i], [xj, yj] = loop[j];
+          if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+        }
+        return c;
+      };
+      const inWall = (sm: { P: Pt; d: number }) => sm.d < 0.05 || !inside(sm.P[0], sm.P[1]);
       for (const c of pieces) {
         creases++;
         // inside walls stand on the build plate, so the bridges join them along their whole base
@@ -183,11 +196,39 @@ export function buildCutter(outline: Pt[], p: CutterParams, lines: InnerLines | 
           }
         }
         if (!samples.length) continue;
-        const held = new Float64Array(samples.length).fill(Infinity);
-        const hold = (P: Pt) => {
-          for (let i = 0; i < samples.length; i++) held[i] = Math.min(held[i], Math.hypot(samples[i].P[0] - P[0], samples[i].P[1] - P[1]));
+        // "How far from support" is measured along the line, not straight across: a ring or a hook
+        // held at one spot is as long as the path around it. Samples link to their neighbours along
+        // the edge, and across the line's width (to samples within 2.5 mm).
+        const N = samples.length;
+        const nbr: { j: number; w: number }[][] = samples.map(() => []);
+        for (let i = 0; i < N; i++)
+          for (let j = i + 1; j < N; j++) {
+            const w = Math.hypot(samples[i].P[0] - samples[j].P[0], samples[i].P[1] - samples[j].P[1]);
+            if (w <= 2.5) nbr[i].push({ j, w }), nbr[j].push({ j: i, w });
+          }
+        const held = new Float64Array(N).fill(Infinity);
+        const relax = (srcs: number[]) => {
+          const done = new Uint8Array(N);
+          for (const k of srcs) held[k] = 0;
+          for (;;) {
+            let u = -1;
+            for (let i = 0; i < N; i++) if (!done[i] && held[i] < Infinity && (u < 0 || held[i] < held[u])) u = i;
+            if (u < 0) break;
+            done[u] = 1;
+            for (const { j, w } of nbr[u]) if (held[u] + w < held[j]) held[j] = held[u] + w;
+          }
         };
-        for (const sm of samples) if (sm.d <= touch) hold(sm.P);
+        const hold = (P: Pt) => {
+          const srcs: number[] = [];
+          let k = 0;
+          for (let i = 0; i < N; i++) {
+            const d = Math.hypot(samples[i].P[0] - P[0], samples[i].P[1] - P[1]);
+            if (d <= p.bridgeWidth / 2 + 0.5) srcs.push(i);
+            if (d < Math.hypot(samples[k].P[0] - P[0], samples[k].P[1] - P[1])) k = i;
+          }
+          relax(srcs.length ? srcs : [k]);
+        };
+        relax(samples.flatMap((sm, i) => (inWall(sm) ? [i] : [])));
         // Bridges attach only where the line's face is straight for the bar's whole width, so the
         // bar can't hang past the end of a line or round a corner.
         const bb = c.bounds();
@@ -195,7 +236,7 @@ export function buildCutter(outline: Pt[], p: CutterParams, lines: InnerLines | 
         const width = Math.min(p.bridgeWidth, Math.max(1, small * 0.8)); // narrower bars for dots
         const reach = Math.ceil(width / 2 + 0.5);
         const good = samples.map((sm, i) => {
-          if (sm.tip || sm.d <= touch) return false;
+          if (sm.tip || sm.d <= p.base + 0.3) return false;
           for (let o = -reach; o <= reach; o++) {
             const q = samples[i + o];
             if (!q || q.poly !== sm.poly || q.tip || q.dir[0] * sm.dir[0] + q.dir[1] * sm.dir[1] < 0.9) return false;
@@ -203,16 +244,49 @@ export function buildCutter(outline: Pt[], p: CutterParams, lines: InnerLines | 
           return true;
         });
         const anyGood = good.some((g) => g);
+        // Where on the outline to run a bridge to: short, but not along the line itself (a strut lying
+        // on top of a wavy line adds nothing). Score = length, plus a heavy penalty for the share of
+        // the strut that sits on this piece.
+        const grid = new Map<string, Pt[]>();
+        const key = (x: number, y: number) => `${Math.floor(x)},${Math.floor(y)}`;
+        for (const sm of samples) {
+          const k = key(sm.P[0], sm.P[1]);
+          (grid.get(k) || grid.set(k, []).get(k)!).push(sm.P);
+        }
+        const onPiece = (x: number, y: number) => {
+          for (let gx = -1; gx <= 1; gx++)
+            for (let gy = -1; gy <= 1; gy++)
+              for (const q of grid.get(key(x + gx, y + gy)) || []) if ((q[0] - x) ** 2 + (q[1] - y) ** 2 < 1.44) return true;
+          return false;
+        };
+        const targets: Pt[] = [];
+        for (let i = 0; i < loop.length; i++) {
+          const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];
+          const k = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / 1.5));
+          for (let j = 0; j < k; j++) targets.push([ax + ((bx - ax) * j) / k, ay + ((by - ay) * j) / k]);
+        }
+        const aim = (P: Pt): Pt => {
+          let best = Infinity, Q: Pt = nearest(P[0], P[1])[1];
+          for (const T of targets) {
+            const L = Math.hypot(T[0] - P[0], T[1] - P[1]);
+            if (L >= best) continue;
+            let on = 0, n = 0;
+            for (let t = 1.8; t < L; t += 0.5, n++) if (onPiece(P[0] + ((T[0] - P[0]) * t) / L, P[1] + ((T[1] - P[1]) * t) / L)) on++;
+            const score = L * (1 + 6 * (n ? on / n : 0));
+            if (score < best) (best = score), (Q = T);
+          }
+          return Q;
+        };
         const add = (k: number) => {
           const sm = samples[k];
-          bridge(c, sm.P, nearest(sm.P[0], sm.P[1], sm.dir)[1], width);
+          bridge(c, sm.P, aim(sm.P), width);
           hold(sm.P);
         };
         // a dot (small loose piece): one bridge straight through its middle
         const big = Math.max(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]);
         if (held.every((v) => v === Infinity) && big < 2 * p.bridgeWidth) {
           const C: Pt = [(bb.min[0] + bb.max[0]) / 2, (bb.min[1] + bb.max[1]) / 2];
-          bridge(c, C, nearest(C[0], C[1])[1], width);
+          bridge(c, C, aim(C), width);
           hold(C);
         }
         // a loose piece: first bridge from its good point closest to the outline
@@ -227,12 +301,18 @@ export function buildCutter(outline: Pt[], p: CutterParams, lines: InnerLines | 
           let k = 0;
           for (let i = 1; i < samples.length; i++) if (held[i] > held[k]) k = i;
           if (held[k] <= p.bridgeEvery) break;
-          let g = -1, gd = Infinity;
-          for (let i = 0; i < samples.length; i++) {
-            if (!good[i]) continue;
-            const d = Math.hypot(samples[i].P[0] - samples[k].P[0], samples[i].P[1] - samples[k].P[1]);
-            if (d < gd && d <= p.bridgeEvery * 0.5) (gd = d), (g = i);
+          // attach at the good spot nearest to it along the line (so the new bridge really covers it)
+          const dk = new Float64Array(N).fill(Infinity), done = new Uint8Array(N);
+          dk[k] = 0;
+          for (;;) {
+            let u = -1;
+            for (let i = 0; i < N; i++) if (!done[i] && dk[i] <= p.bridgeEvery * 0.5 && (u < 0 || dk[i] < dk[u])) u = i;
+            if (u < 0) break;
+            done[u] = 1;
+            for (const { j, w } of nbr[u]) if (dk[u] + w < dk[j]) dk[j] = dk[u] + w;
           }
+          let g = -1;
+          for (let i = 0; i < N; i++) if (good[i] && done[i] && (g < 0 || dk[i] < dk[g])) g = i;
           add(g >= 0 ? g : k);
         }
       }
