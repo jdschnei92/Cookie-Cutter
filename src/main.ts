@@ -79,7 +79,7 @@ function toast(msg: string) {
 // ---------- step 1: picture ----------
 async function useImage(src: Blob | HTMLCanvasElement, name: string) {
   try {
-    const bmp = src instanceof Blob ? await loadBitmap(src) : src;
+    const bmp = src instanceof Blob ? await decodePicture(src) : src;
     S.img = bitmapToImageData(bmp, WORK);
     S.gray = toGray(S.img);
     S.kind = guessKind(S.img);
@@ -94,9 +94,31 @@ async function useImage(src: Blob | HTMLCanvasElement, name: string) {
     await retrace();
   } catch (e) {
     console.error(e);
-    toast("Couldn't open that picture. Try another one.");
+    const type = src instanceof Blob ? src.type : '';
+    toast(/heic|heif/i.test(type) ? "This phone saved the picture as HEIC, which the browser can't open. Try a screenshot of it, or set the camera to save JPEG." : "Couldn't open that picture. Try another one.");
   }
 }
+/** Decode a picture file; falls back to an <img> element for formats createImageBitmap refuses. */
+async function decodePicture(f: Blob): Promise<ImageBitmap | HTMLCanvasElement> {
+  try {
+    return await loadBitmap(f);
+  } catch {
+    const url = URL.createObjectURL(f);
+    try {
+      const im = new Image();
+      im.src = url;
+      await im.decode();
+      const c = document.createElement('canvas');
+      c.width = im.naturalWidth;
+      c.height = im.naturalHeight;
+      c.getContext('2d')!.drawImage(im, 0, 0);
+      return c;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+}
+
 for (const id of ['inCamera', 'inGallery']) {
   const inp = $<HTMLInputElement>(id);
   inp.addEventListener('change', () => {
@@ -175,7 +197,7 @@ async function retrace() {
       if (!S.alpha) {
         busy.textContent = 'Cutting out the subject…';
         note.textContent = 'Finding the main subject. The first time, this downloads a free AI model (about 44 MB), then it works offline.';
-        S.alpha = await removeBackground(S.img, (pct) => (busy.textContent = `Getting the AI model… ${pct}%`));
+        S.alpha = await removeBackground(S.img, (msg) => (busy.textContent = msg));
         if (run !== traceRun) return;
         busy.textContent = 'Tracing…';
         await new Promise((r) => setTimeout(r, 20));
