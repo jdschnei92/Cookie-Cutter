@@ -53,6 +53,12 @@
       <div class="hint" id="shapeHint">Tap a shape to choose it</div>
     </div>
     <div class="panel">
+      <h2>Cutter type</h2>
+      <div class="seg" id="lines" role="group" aria-label="Cutter type">
+        <button data-lines="outline" class="on">Outline only</button>
+        <button data-lines="inner">Outline + inside lines</button>
+      </div>
+      <p class="note" id="linesNote"></p>
       <h2>Outline</h2>
       <p class="note" id="shapeNote"></p>
       <div class="ctl">
@@ -100,9 +106,11 @@
           <div class="ctl"><label for="pBase">Wall at rim (mm)</label><input id="pBase" type="number" inputmode="decimal" step="0.1" min="0.4" max="4"></div>
           <div class="ctl"><label for="pRimW">Rim width (mm)</label><input id="pRimW" type="number" inputmode="decimal" step="0.5" min="1" max="10"></div>
           <div class="ctl"><label for="pRimT">Rim thickness (mm)</label><input id="pRimT" type="number" inputmode="decimal" step="0.1" min="0.6" max="5"></div>
+          <div class="ctl"><label for="pDrop">Inside lines: below edge (mm)</label><input id="pDrop" type="number" inputmode="decimal" step="0.5" min="1" max="8"></div>
+          <div class="ctl"><label for="pCMin">Inside lines: min width (mm)</label><input id="pCMin" type="number" inputmode="decimal" step="0.1" min="0.6" max="2.5"></div>
         </div>
         <button class="btn" id="pReset">Back to defaults</button>
-        <p class="note small">The rim lies flat on the print bed and the thin cutting edge points up. The wall tapers from the rim to the edge so it stays strong.</p>
+        <p class="note small">The rim lies flat on the print bed and the thin cutting edge points up. The wall tapers from the rim to the edge so it stays strong. Inside-line walls stop short of the edge so they mark the dough without cutting it.</p>
       </details>
       <div class="row">
         <button class="btn primary big" id="btnSTL">Download STL</button>

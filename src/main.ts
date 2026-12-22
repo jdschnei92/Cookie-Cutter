@@ -40,6 +40,7 @@ const S = {
   gaps: 3,
   inkNudge: 0,
   pick: null as Pt | null,
+  inner: store.get<boolean>('inner', false),
   trace: null as Trace | null,
   unit: store.get<'in' | 'mm'>('unit', 'in'),
   sizeMM: store.get<number>('sizeMM', 3 * MM_PER_IN),
@@ -108,8 +109,28 @@ $('btnSample').addEventListener('click', () => useImage(drawSample(), 'gingerbre
 
 // ---------- step 2: shape ----------
 function setKindButtons() {
-  document.querySelectorAll<HTMLButtonElement>('#kind button').forEach((b) => b.classList.toggle('on', b.dataset.kind === S.kind));
+  document.querySelectorAll<HTMLButtonElement>('#lines button').forEach((b) =>
+  b.addEventListener('click', () => {
+    const v = b.dataset.lines === 'inner';
+    if (v === S.inner || S.kind !== 'drawing') return;
+    S.inner = v;
+    store.set('inner', v);
+    setKindButtons();
+    retrace();
+  }),
+);
+document.querySelectorAll<HTMLButtonElement>('#kind button').forEach((b) => b.classList.toggle('on', b.dataset.kind === S.kind));
   $('gapsCtl').hidden = S.kind !== 'drawing';
+  document.querySelectorAll<HTMLButtonElement>('#lines button').forEach((b) => {
+    b.classList.toggle('on', (b.dataset.lines === 'inner') === (S.inner && S.kind === 'drawing'));
+    b.disabled = S.kind !== 'drawing' && b.dataset.lines === 'inner';
+  });
+  $('linesNote').textContent =
+    S.kind === 'drawing'
+      ? S.inner
+        ? 'Lines inside the outline become lower walls that press a pattern into the dough without cutting through.'
+        : ''
+      : 'Inside lines work with drawings on paper.';
   $('inkCtl').hidden = S.kind !== 'drawing';
 }
 document.querySelectorAll<HTMLButtonElement>('#kind button').forEach((b) =>
@@ -164,7 +185,7 @@ async function retrace() {
       if (!S.ink || S.ink.nudge !== S.inkNudge) S.ink = { nudge: S.inkNudge, m: inkMask(S.gray, S.inkNudge) };
       raw = S.ink.m;
     }
-    S.trace = traceShape(raw, { kind: S.kind, smooth: S.smooth, gaps: S.gaps, ink: S.inkNudge, pick: S.pick });
+    S.trace = traceShape(raw, { kind: S.kind, smooth: S.smooth, gaps: S.gaps, ink: S.inkNudge, pick: S.pick, inner: S.inner && S.kind === 'drawing' });
     if (run !== traceRun) return;
     if (!S.trace) {
       note.textContent =
@@ -173,7 +194,8 @@ async function retrace() {
           : "Couldn't find a main subject. Try \"Drawing on paper\" instead, or a picture with one clear subject.";
     } else {
       const many = S.trace.candidates > 1 ? ` Found ${S.trace.candidates} separate shapes: tap the one you want.` : '';
-      note.textContent = `Outline has ${S.trace.points} points.${many}`;
+      const inner = S.inner && S.kind === 'drawing' ? (S.trace.inner.length ? ' Inside lines are shown in yellow.' : ' No inside lines found.') : '';
+      note.textContent = `Outline has ${S.trace.points} points.${many}${inner}`;
     }
   } catch (e) {
     console.error(e);
@@ -217,6 +239,18 @@ function drawShape() {
   g.fillStyle = '#1a0f0acc';
   g.fill(outside, 'evenodd');
   g.restore();
+  if (tr.inner.length) {
+    const ip = new Path2D();
+    for (const l of tr.inner) {
+      l.forEach(([x, y], i) => (i ? ip.lineTo((x + 0.5) * scale, (y + 0.5) * scale) : ip.moveTo((x + 0.5) * scale, (y + 0.5) * scale)));
+      ip.closePath();
+    }
+    g.fillStyle = '#ffc928';
+    g.fill(ip, 'evenodd');
+    g.lineWidth = Math.max(1.5, cv.width / 700);
+    g.strokeStyle = '#7a4d00';
+    g.stroke(ip);
+  }
   g.lineJoin = 'round';
   g.lineWidth = Math.max(4, cv.width / 220);
   g.strokeStyle = '#fff';
@@ -292,6 +326,8 @@ const PARAM_IDS: [string, keyof CutterParams][] = [
   ['pBase', 'base'],
   ['pRimW', 'rimWidth'],
   ['pRimT', 'rimThick'],
+  ['pDrop', 'creaseDrop'],
+  ['pCMin', 'creaseMin'],
 ];
 function syncParams() {
   for (const [id, k] of PARAM_IDS) $<HTMLInputElement>(id).value = String(S.params[k]);
@@ -321,12 +357,13 @@ $('pReset').addEventListener('click', () => {
 });
 
 /** Cookie outline in mm (y up, centred), scaled so the longest side is `size`. */
-function outlineMM(tr: Trace, size: number): { pts: Pt[]; w: number; h: number } {
+function outlineMM(tr: Trace, size: number): { pts: Pt[]; w: number; h: number; inner: Pt[][]; strokeMM: number } {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const [x, y] of tr.loop) (x0 = Math.min(x0, x)), (y0 = Math.min(y0, y)), (x1 = Math.max(x1, x)), (y1 = Math.max(y1, y));
   const s = size / Math.max(x1 - x0, y1 - y0);
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-  return { pts: tr.loop.map(([x, y]) => [(x - cx) * s, (cy - y) * s] as Pt), w: (x1 - x0) * s, h: (y1 - y0) * s };
+  const tf = ([x, y]: Pt) => [(x - cx) * s, (cy - y) * s] as Pt;
+  return { pts: tr.loop.map(tf), w: (x1 - x0) * s, h: (y1 - y0) * s, inner: tr.inner.map((l) => l.map(tf)), strokeMM: tr.strokePx * s };
 }
 
 let cookie = { w: 0, h: 0 };
@@ -352,7 +389,8 @@ async function rebuild() {
     if (run !== buildRun) return;
     const o = outlineMM(tr, size);
     cookie = { w: o.w, h: o.h };
-    S.built = buildCutter(o.pts, S.params);
+    S.built = buildCutter(o.pts, S.params, o.inner.length ? { loops: o.inner, strokeMM: o.strokeMM } : null);
+    if (S.built.bridges) warn.push(`${S.built.bridges} inside piece${S.built.bridges > 1 ? 's' : ''} didn't touch the outline, so ${S.built.bridges > 1 ? 'they get bars' : 'it gets a bar'} along the rim side to hold ${S.built.bridges > 1 ? 'them' : 'it'} in place.`);
     pv.setMesh(S.built.mesh);
   } catch (e) {
     console.error(e);

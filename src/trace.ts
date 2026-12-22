@@ -1,5 +1,5 @@
 // Picture -> filled silhouette mask -> one smooth outline.
-import { components, dilate, erode, flatten, floodOutside, Gray, loopArea, Mask, otsu, Pt, simplifyLoop, smoothLoops, smoothMask } from './imgutil';
+import { components, dilate, edt, erode, flatten, floodOutside, Gray, loopArea, Mask, otsu, Pt, simplifyLoop, smoothLoops, smoothMask } from './imgutil';
 
 export const WORK = 700; // long side of the working image, px
 
@@ -11,6 +11,7 @@ export interface TraceParams {
   gaps: number; // 0..10, how far apart line ends may be and still count as closed (drawings)
   ink: number; // -5..5, darker/lighter threshold nudge (drawings)
   pick: Pt | null; // normalized tap point choosing which shape to use
+  inner: boolean; // also pick up the lines inside the outline (drawings)
 }
 
 export interface Trace {
@@ -20,6 +21,8 @@ export interface Trace {
   loop: Pt[]; // outline in working px (y down)
   points: number;
   candidates: number; // how many separate shapes were found
+  inner: Pt[][]; // inside-line footprints in working px (closed loops; holes wind the other way)
+  strokePx: number; // typical pen line width, px
 }
 
 /** Guess whether a picture is a pen drawing on paper (mostly white, colourless middle) or a photo. */
@@ -91,6 +94,7 @@ export function traceShape(raw: Mask, p: TraceParams): Trace | null {
   const { w, h } = raw;
   const L = Math.max(w, h);
   let m = raw;
+  let inkLines: Mask | null = null;
   if (p.kind === 'drawing') {
     // drop pencil specks, then close gaps so a nearly-closed outline still encloses its inside
     // also drop dark areas touching the picture's edge (the table around the paper, shadows)
@@ -110,6 +114,7 @@ export function traceShape(raw: Mask, p: TraceParams): Trace | null {
     // close: grow by r, fill the inside, then shrink back by r.
     // If that encloses nothing much yet, keep trying bigger gaps.
     const lines = m;
+    inkLines = m;
     let inkArea = 0;
     for (let i = 0; i < lines.d.length; i++) inkArea += lines.d[i];
     for (let g = p.gaps; ; g += 1.5) {
@@ -124,6 +129,7 @@ export function traceShape(raw: Mask, p: TraceParams): Trace | null {
   }
   const { mask, count } = chooseComponent(m, p.pick);
   let shape = fillHoles(mask);
+  const unsmoothed = shape;
   // smoothness: knock off thin spikes and fill narrow notches, then soften
   const r = p.smooth * L * 0.0022;
   if (r >= 1) {
@@ -143,6 +149,77 @@ export function traceShape(raw: Mask, p: TraceParams): Trace | null {
   // fewer points as it gets smoother; at 0 it stays close to the pixels
   const tol = 0.35 + p.smooth * 0.12;
   const loop = simplifyLoop(loops[0].l, tol);
-  return { w, h, mask: shape, loop, points: loop.length, candidates: count };
+  let inner: Pt[][] = [];
+  let strokePx = 0;
+  if (p.inner && inkLines) {
+    const r = insideLines(inkLines, shape, unsmoothed, p.smooth, tol);
+    inner = r.loops;
+    strokePx = r.strokePx;
+  }
+  return { w, h, mask: shape, loop, points: loop.length, candidates: count, inner, strokePx };
+}
+
+/**
+ * The pen lines inside the outline (faces, buttons, details), without the outline's own stroke.
+ * Lines that run into the outline keep their join, so their crease wall meets the cutting wall.
+ */
+function insideLines(ink: Mask, shape: Mask, unsmoothed: Mask, smooth: number, tol: number): { loops: Pt[][]; strokePx: number } {
+  const { w, h } = ink;
+  const n = w * h;
+  // pen width: from the distance to the nearest paper pixel, over ink pixels
+  const paper = new Uint8Array(n);
+  for (let i = 0; i < n; i++) paper[i] = ink.d[i] ? 0 : 1;
+  const inInk = edt(paper, w, h);
+  const vals: number[] = [];
+  for (let i = 0; i < n; i += 2) if (ink.d[i]) vals.push(inInk[i]);
+  vals.sort((a, b) => a - b);
+  const strokePx = Math.max(2, 2 * (vals[Math.floor(vals.length * 0.8)] || 1));
+  // distance from the outside of the cookie, before smoothing filled any dents
+  // (so the outline's stroke folding into a dent still counts as outline)
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) out[i] = unsmoothed.d[i] ? 0 : 1;
+  const inShape = edt(out, w, h);
+  const ring = strokePx * 1.4 + 2;
+  const seed = new Uint8Array(n);
+  for (let i = 0; i < n; i++) seed[i] = ink.d[i] && shape.d[i] && inShape[i] > ring ? 1 : 0;
+  // grow the inside lines back along the ink, so a line that touches the outline still reaches it
+  const grown = new Uint8Array(seed);
+  let front: number[] = [];
+  for (let i = 0; i < n; i++) if (seed[i]) front.push(i);
+  const steps = Math.ceil(ring + 2);
+  for (let s = 0; s < steps && front.length; s++) {
+    const next: number[] = [];
+    for (const q of front) {
+      const x = q % w;
+      const nb = [x > 0 ? q - 1 : -1, x < w - 1 ? q + 1 : -1, q - w, q + w];
+      for (const k of nb)
+        if (k >= 0 && k < n && !grown[k] && ink.d[k] && shape.d[k]) {
+          grown[k] = 1;
+          next.push(k);
+        }
+    }
+    front = next;
+  }
+  // drop specks
+  const m: Mask = { w, h, d: grown };
+  const { lab, sizes } = components(m);
+  const minPx = Math.max(6, strokePx * strokePx * 0.8);
+  // A piece joined (through the ink) to the outline's own stroke has to reach well inside to count
+  // as a drawn line; short ones are the outline folding into a dent (like the top of a heart).
+  const inkLab = components(ink).lab;
+  const outerInk = new Set<number>();
+  for (let i = 0; i < n; i++) if (ink.d[i] && inShape[i] <= ring) outerInk.add(inkLab[i]);
+  const deep = new Float64Array(sizes.length), joined = new Uint8Array(sizes.length);
+  for (let i = 0; i < n; i++) {
+    if (!grown[i]) continue;
+    if (seed[i]) deep[lab[i]]++;
+    if (outerInk.has(inkLab[i])) joined[lab[i]] = 1;
+  }
+  const minDeep = Math.max(w, h) * 0.1 * strokePx;
+  for (let i = 0; i < n; i++) if (grown[i] && (sizes[lab[i]] < minPx || (joined[lab[i]] && deep[lab[i]] < minDeep))) grown[i] = 0;
+  const loops = smoothLoops(m, 0.6 + smooth * 0.15)
+    .map((l) => simplifyLoop(l, Math.min(tol, 0.6)))
+    .filter((l) => l.length >= 3 && Math.abs(loopArea(l)) > 2);
+  return { loops, strokePx };
 }
 

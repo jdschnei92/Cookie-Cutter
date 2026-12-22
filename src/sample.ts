@@ -19,7 +19,7 @@ export function drawSample(): HTMLCanvasElement {
   // head (arc from left neck to right neck over the top)
   for (let a = 222; a >= -42; a -= 4) {
     const r = (a * Math.PI) / 180;
-    add(cx + 125 * Math.cos(r + Math.PI), 230 - 125 * Math.sin(r));
+    add(cx + 125 * Math.cos(r), 230 - 125 * Math.sin(r));
   }
   const arm = (side: 1 | -1) => {
     const s = side;
